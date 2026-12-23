@@ -11,6 +11,7 @@ from wikicore.vault import Note, _entries, _headings, links_in, slugify
 
 HISTORY_HEADINGS = {"history", "log", "update log", "change history", "checkpoints"}
 K1, B = 1.2, 0.75
+STOP = frozenset("a an and are can did do does for from get gets go goes how i if in is it its may me my of on or that the this to use was we what when where which who why will with you your".split())
 
 
 def _is_history_heading(text: str) -> bool:
@@ -126,8 +127,9 @@ def _window(text: str, weights: dict[str, float], max_chars: int) -> str:
     return text[start:start + max_chars]
 
 
-def excerpt(text: str, weights: dict[str, float], max_chars: int = 1500) -> tuple[str, bool]:
-    """Short, useful text from a long one: the most query-relevant items, at most max_chars."""
+def excerpt(text: str, weights: dict[str, float], max_chars: int = 1500, fill: bool = False) -> tuple[str, bool]:
+    """Short, useful text from a long one: the most query-relevant items, at most max_chars.
+    With fill, leftover room goes to the section's other items in page order."""
     if len(text) <= max_chars:
         return text, False
     items = _items(text)
@@ -189,6 +191,22 @@ def excerpt(text: str, weights: dict[str, float], max_chars: int = 1500) -> tupl
                 break
             chosen.append(idx)
             used += cost(it)
+    if fill:
+        cur = set(chosen)
+        sel = sorted(cur)
+        for idx, it in enumerate(items):
+            if idx in cur:
+                continue
+            trial = sorted(sel + [idx])
+            total, prev = 0, None
+            for i in trial:
+                if prev is not None and i > prev + 1:
+                    total += 2
+                total += sum(len(l) + 1 for l in items[i]["lines"])
+                prev = i
+            if total - 1 <= max_chars:
+                sel, cur = trial, cur | {idx}
+        chosen = sel
     out: list[str] = []
     prev: int | None = None
     for idx in sorted(chosen):
@@ -264,8 +282,9 @@ class SectionIndex:
 
     def search(self, notes: dict[str, Note], query: str, limit: int = 5,
                type: str | None = None, project: str | None = None) -> list[dict]:
-        words = _words(query)
-        qs = list(dict.fromkeys([*query_terms(query), *_joined(words)]))
+        kept = [w for w in _words(query) if w not in STOP]
+        base = " ".join(kept) if kept else query
+        qs = list(dict.fromkeys([*query_terms(base), *_joined(_words(base))]))
         if not qs:
             return []
         proj = slugify(project) if project else None
@@ -305,11 +324,11 @@ class SectionIndex:
                 break
         weights = {q: math.log(1 + (n - df[q] + 0.5) / (df[q] + 0.5)) for q in qs}
         budget, final = 6000, []
-        for r in out:
+        for i, r in enumerate(out):
             if budget < 200:
                 break
             u = r.pop("unit")
-            text, truncated = excerpt(u["text"], weights, min(1500, budget))
+            text, truncated = excerpt(u["text"], weights, min(1500, budget), fill=i == 0)
             r.update({"title": notes[r["slug"]].title, "text": text, "truncated": truncated,
                       "start": u["start"], "end": u["end"]})
             budget -= len(text)

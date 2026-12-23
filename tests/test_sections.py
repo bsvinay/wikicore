@@ -326,3 +326,38 @@ def test_cache_recounts_once_per_changed_page_with_passages():
     notes["a"] = n("a", "## Table\n" + "\n".join(rows))
     idx.search(notes, "needle")
     assert idx.recomputes == 3
+
+
+def test_stop_words_leave_query_and_rank_content_section():
+    notes = {"u": n("u", "## Guide\nupdate hometools nightly"),
+             "h": n("h", "## How we use it\nplain text")}
+    hits = SectionIndex().search(notes, "How do I update hometools?")
+    assert hits[0]["slug"] == "u" and hits[0]["section"] == "Guide"
+    assert all(h["slug"] != "h" for h in hits)
+
+
+def test_all_stop_words_query_searches_with_its_own_words():
+    notes = {"w": n("w", "## What\nit works here")}
+    hits = SectionIndex().search(notes, "What is it?")
+    assert hits and hits[0]["slug"] == "w"
+
+
+def test_stop_word_query_scores_match_plain_query():
+    notes = {"u": n("u", "## Guide\nupdate hometools nightly"),
+             "h": n("h", "## How we use it\nplain text")}
+    a = SectionIndex().search(notes, "update hometools")
+    b = SectionIndex().search(notes, "How do I update hometools?")
+    assert [h["score"] for h in a] == [h["score"] for h in b]
+
+
+def test_first_result_fill_adds_page_order_items_second_does_not():
+    head = "first line one\nsecond line two\n"
+    body = "\n".join(f"filler line {i} " + "x" * 20 for i in range(60))
+    notes = {"a": n("a", "## Big\n" + head + body + "\nneedle at end"),
+             "b": n("b", "## Small\n" + head + body + "\nneedle here too")}
+    hits = SectionIndex().search(notes, "needle")
+    assert len(hits) == 2
+    assert hits[0]["truncated"] and "first line one" in hits[0]["text"] and "needle at end" in hits[0]["text"]
+    assert "first line one" not in hits[1]["text"]
+    assert all(len(h["text"]) <= 1500 for h in hits)
+    assert sum(len(h["text"]) for h in hits) <= 6000
