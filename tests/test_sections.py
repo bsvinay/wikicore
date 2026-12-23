@@ -1,6 +1,7 @@
+import math
 import threading
 
-from wikicore.sections import SectionIndex, units
+from wikicore.sections import SectionIndex, excerpt, units
 from wikicore.vault import Note, section_outline
 
 
@@ -153,3 +154,103 @@ def test_safe_for_concurrent_searches():
     for t in threads:
         t.join()
     assert results and all(r == expected for r in results)
+
+
+def test_df_counts_heading_words_and_names():
+    from wikicore.sections import B, K1
+    notes = {"a": n("a", "## Apple\nbanana"), "b": n("b", "## Pear\napple")}
+    hits = SectionIndex().search(notes, "apple", limit=10)
+    n_units, avgdl = 2, 1.0  # both unit texts are one word long
+    idf = math.log(1 + (n_units - 2 + 0.5) / (2 + 0.5))  # df=2: heading word + text
+    score_a = idf * 2 * (K1 + 1) / (2 + K1 * (1 - B + B * 1 / avgdl))
+    got = next(h["score"] for h in hits if h["slug"] == "a")
+    assert abs(got - score_a) < 1e-9
+    notes2 = {"x": n("x", "## S\ntext", title="Engine"), "y": n("y", "## S\ntext")}
+    hits2 = SectionIndex().search(notes2, "engine", limit=10)
+    idf2 = math.log(1 + (2 - 1 + 0.5) / (1 + 0.5))  # df=1: page name only
+    score_x = idf2 * 0.3 * (K1 + 1) / (0.3 + K1 * (1 - B + B * 1 / 1))
+    got2 = next(h["score"] for h in hits2 if h["slug"] == "x")
+    assert abs(got2 - score_x) < 1e-9
+
+
+def test_excerpt_short_text_unchanged():
+    assert excerpt("abc def", {"abc": 1.0}) == ("abc def", False)
+
+
+def test_excerpt_table_only_matching_rows_with_header_once():
+    rows = ["| name | qty |", "|---|---|"] + [f"| item{i} | {i} |" for i in range(60)]
+    rows[30] = "| needle | 30 |"
+    rows[59] = "| needle two | 59 |"
+    text = "\n".join(rows)
+    got, trunc = excerpt(text, {"needle": 1.0}, max_chars=300)
+    assert trunc and len(got) <= 300
+    lines = got.splitlines()
+    assert lines == ["| name | qty |", "|---|---|", "…", "| needle | 30 |", "…", "| needle two | 59 |"]
+
+
+def test_excerpt_table_inside_callout():
+    rows = ["> | a | b |", "> |---|---|", "> | plain | 1 |", "> | needle x | 2 |"]
+    text = "\n".join(rows) + "\n" + "filler line " * 40
+    got, trunc = excerpt(text, {"needle": 1.0}, max_chars=200)
+    assert trunc and len(got) <= 200
+    assert got.splitlines() == ["> | a | b |", "> |---|---|", "…", "> | needle x | 2 |"]
+
+
+def test_excerpt_two_tables_each_get_own_header():
+    text = "\n".join(["| h1 | x |", "|---|---|", "| needle one |", "sep text " * 30,
+                      "| h2 | y |", "|---|---|", "| needle two |"])
+    got, trunc = excerpt(text, {"needle": 1.0}, max_chars=200)
+    assert trunc and len(got) <= 200
+    lines = got.splitlines()
+    assert lines.count("| h1 | x |") == 1 and lines.count("| h2 | y |") == 1
+    assert "| needle one |" in lines and "| needle two |" in lines
+
+
+def test_excerpt_very_long_single_line_window():
+    text = "pad " * 900 + "NEEDLE here " + "tail " * 900
+    got, trunc = excerpt(text, {"needle": 1.0}, max_chars=300)
+    assert trunc and len(got) <= 300
+    assert "needle here" in got.lower()
+    assert got == text[text.lower().find("needle") - 149:text.lower().find("needle") - 149 + 299]
+
+
+def test_excerpt_no_positive_items_returns_first_lines_that_fit():
+    text = "alpha one\nalpha two\nbeta three\n" + "x" * 2000
+    got, trunc = excerpt(text, {"zzz": 1.0}, max_chars=30)
+    assert trunc and len(got) <= 30
+    assert got == "alpha one\nalpha two"
+
+
+def test_excerpt_value_is_sum_of_distinct_query_words_and_fits():
+    text = ("lonely needle line " * 40) + "\n" + ("needle alpha beta " * 40) + "\n" + "z" * 1600
+    got, trunc = excerpt(text, {"needle": 1.0, "alpha": 1.0, "beta": 1.0}, max_chars=200)
+    assert trunc and len(got) <= 200
+    assert "needle alpha beta" in got  # the 2-word item outranks the 1-word one
+
+
+def test_excerpt_fenced_block_is_one_item():
+    text = "```\nneedle code\nmore code\n```" + "\nfill " * 500
+    got, trunc = excerpt(text, {"needle": 1.0, "code": 1.0}, max_chars=200)
+    assert trunc and len(got) <= 200
+    assert got.splitlines()[:3] == ["```", "needle code", "more code"]
+
+
+def test_search_results_carry_title_text_truncated_and_limits():
+    notes = {"p": n("p", "## S\nneedle short text", title="Page T"),
+             "q": n("q", "## S\n" + "word " * 400 + " needle", title="Page Q")}
+    hits = SectionIndex().search(notes, "needle", limit=5)
+    assert {h["slug"] for h in hits} == {"p", "q"}
+    for h in hits:
+        assert h["title"] == notes[h["slug"]].title
+        assert isinstance(h["text"], str) and isinstance(h["truncated"], bool)
+        assert len(h["text"]) <= 1500
+    assert next(h["truncated"] for h in hits if h["slug"] == "q") is True
+
+
+def test_search_total_text_within_6000_and_stops_under_200_left():
+    long_line = "pad " * 1000 + "NEEDLE here"
+    notes = {f"p{i}": n(f"p{i}", "## S\n" + long_line) for i in range(6)}
+    hits = SectionIndex().search(notes, "needle", limit=6)
+    assert sum(len(h["text"]) for h in hits) <= 6000
+    assert len(hits) == 4  # 4 x 1499 leaves 4 chars < 200, so the 5th and 6th are not added
+    assert all(h["truncated"] for h in hits)

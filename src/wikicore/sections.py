@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import threading
 
 from wikicore.search import _words, index_terms, query_terms
@@ -58,6 +59,125 @@ def units(note: Note) -> list[dict]:
     else:
         push("(top)", 0, len(lines), [])
     return out
+
+
+FENCE = re.compile(r"^\s*(```|~~~)")
+SEP_CELL = re.compile(r"\s*:?-+:?\s*")
+
+
+def _bare(line: str) -> str:
+    """A line without any leading Obsidian callout marks (" > ", ">> ")."""
+    s = line.lstrip()
+    while s.startswith(">"):
+        s = s[1:].lstrip()
+    return s
+
+
+def _sep_row(line: str) -> bool:
+    s = _bare(line).strip()
+    return s.startswith("|") and bool(s.strip("|")) and all(SEP_CELL.fullmatch(c) for c in s.strip("|").split("|"))
+
+
+def _items(text: str) -> list[dict]:
+    """Split text into items: table rows, fenced code blocks, and other non-empty lines."""
+    lines = text.splitlines()
+    out: list[dict] = []
+    i = 0
+    while i < len(lines):
+        bare = _bare(lines[i])
+        if not bare.strip():
+            i += 1
+            continue
+        if FENCE.match(bare):
+            j = i + 1
+            while j < len(lines) and not FENCE.match(_bare(lines[j])):
+                j += 1
+            j = min(j + 1, len(lines))
+            out.append({"lines": lines[i:j], "start": i, "end": j - 1, "table": -1})
+            i = j
+        else:
+            out.append({"lines": [lines[i]], "start": i, "end": i, "table": -2 if bare.lstrip().startswith("|") else -1})
+            i += 1
+    tid = 0
+    for idx, it in enumerate(out):
+        if it["table"] == -2:
+            if idx and out[idx - 1]["table"] >= 0:
+                it["table"] = out[idx - 1]["table"]
+            else:
+                it["table"] = tid
+                tid += 1
+    return out
+
+
+def _window(text: str, weights: dict[str, float], max_chars: int) -> str:
+    """A slice of at most max_chars centred on the first query word in text."""
+    low = text.lower()
+    pos = -1
+    for q in weights:
+        p = low.find(q) if q else -1
+        if p >= 0 and (pos < 0 or p < pos):
+            pos = p
+    if pos < 0:
+        return text[:max_chars]
+    start = max(0, min(pos - max(1, max_chars) // 2, max(0, len(text) - max_chars)))
+    return text[start:start + max_chars]
+
+
+def excerpt(text: str, weights: dict[str, float], max_chars: int = 1500) -> tuple[str, bool]:
+    """Short, useful text from a long one: the most query-relevant items, at most max_chars."""
+    if len(text) <= max_chars:
+        return text, False
+    items = _items(text)
+    parts: dict[int, list[int]] = {}
+    for idx, it in enumerate(items):
+        if it["table"] >= 0:
+            parts.setdefault(it["table"], []).append(idx)
+    heads = {t: (idxs[0], idxs[1] if len(idxs) > 1 and _sep_row(items[idxs[1]]["lines"][0]) else None)
+             for t, idxs in parts.items()}
+
+    def cost(it: dict) -> int:
+        return sum(len(l) + 1 for l in it["lines"])
+
+    value = [sum(weights[w] for w in set(index_terms("\n".join(it["lines"]))) if w in weights) for it in items]
+    chosen: list[int] = []
+    used = 0
+    positives = sorted((i for i in range(len(items)) if value[i] > 0), key=lambda i: (-value[i], i))
+    if positives:
+        for idx in positives:
+            it = items[idx]
+            joined = "\n".join(it["lines"])
+            if len(joined) > max_chars:
+                it["lines"] = [_window(joined, weights, max(1, max_chars - 1))]
+            extra = 0
+            t = it["table"]
+            if t >= 0:
+                for j in heads[t]:
+                    if j is not None and j != idx and j not in chosen:
+                        extra += cost(items[j])
+            if used + cost(it) + extra + (3 if chosen else 0) <= max_chars:
+                chosen.append(idx)
+                used += cost(it)
+                if t >= 0:
+                    for j in heads[t]:
+                        if j is not None and j != idx and j not in chosen:
+                            chosen.append(j)
+                            used += cost(items[j])
+    else:
+        for idx, it in enumerate(items):
+            if used + cost(it) > max_chars:
+                break
+            chosen.append(idx)
+            used += cost(it)
+    out: list[str] = []
+    prev_end: int | None = None
+    for idx in sorted(chosen):
+        it = items[idx]
+        if prev_end is not None and it["start"] > prev_end + 1:
+            out.append("…")
+        out.extend(it["lines"])
+        prev_end = it["end"]
+    result = "\n".join(out)
+    return (result[:max_chars] if len(result) > max_chars else result), True
 
 
 def _name_words(note: Note) -> set[str]:
@@ -119,7 +239,7 @@ class SectionIndex:
             return []
         n = len(all_units)
         avgdl = sum(u["length"] for u in all_units) / n or 1.0
-        df = {q: sum(1 for u in all_units if u["tf"].get(q)) for q in qs}
+        df = {q: sum(1 for u in all_units if u["tf"].get(q) or q in u["hw"] or q in u["names"]) for q in qs}
         scored: list[tuple[float, str, int, int, dict]] = []
         for page_order, (slug, us) in enumerate(pages):
             for u in us:
@@ -142,7 +262,17 @@ class SectionIndex:
             if per_page.get(slug, 0) >= 2:
                 continue
             per_page[slug] = per_page.get(slug, 0) + 1
-            out.append({"slug": slug, "section": u["section"], "status": u["status"], "score": -neg})
+            out.append({"slug": slug, "section": u["section"], "status": u["status"], "score": -neg, "unit": u})
             if len(out) >= limit:
                 break
-        return out
+        weights = {q: math.log(1 + (n - df[q] + 0.5) / (df[q] + 0.5)) for q in qs}
+        budget, final = 6000, []
+        for r in out:
+            if budget < 200:
+                break
+            u = r.pop("unit")
+            text, truncated = excerpt(u["text"], weights, min(1500, budget))
+            r.update({"title": notes[r["slug"]].title, "text": text, "truncated": truncated})
+            budget -= len(text)
+            final.append(r)
+        return final
