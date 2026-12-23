@@ -22,6 +22,7 @@ from wikicore.gitops import Git
 from wikicore.repos import Repos
 from wikicore.schema import SCHEMA_DIR, TypeSchema
 from wikicore.search import mentions, search, terms
+from wikicore.sections import SectionIndex
 from wikicore.vault import (SERVER_OWNED, Note, Vault, VaultError, check_slug, edit_section, find_section,
                             links_in, get_section, merge_frontmatter, render_index, section_outline, slugify)
 
@@ -92,6 +93,8 @@ class Wiki:
         self.lock = threading.RLock()
         self.git = Git(cfg.vault, push=cfg.git_push)
         self.repos = Repos(cfg.vault, cfg.state_dir / "repos", cfg.github_token, cfg.repo_ttl)
+        self._section_index = SectionIndex()
+        self._date_cache: dict[str, tuple[str, list[str] | None, int | None]] = {}
         self.on_schema_change: Callable[[], None] | None = None
 
     # ── read ────────────────────────────────────────────────────────────────
@@ -99,12 +102,51 @@ class Wiki:
         n = self.vault.get(slug)
         return {"slug": slug, "type": n.type, "title": n.title} if n else {"slug": slug, "missing": True}
 
-    def search(self, query: str, type: str | None = None, project: str | None = None, limit: int = 10) -> dict[str, Any]:
-        hits = search(self.vault, query, type, project, limit)
-        out: dict[str, Any] = {"results": hits}
-        if not hits:
+    def search(self, query: str, type: str | None = None, project: str | None = None, limit: int = 10,
+               view: str = "pages") -> dict[str, Any]:
+        if view not in ("pages", "sections"):
+            raise VaultError(f"unknown view `{view}`: use `pages` or `sections`")
+        if view == "sections":
+            hits = self._section_index.search(self.vault.notes, query, min(limit, 5), type=type, project=project)
+            results = [{"slug": h["slug"], "title": h["title"], "section": h["section"],
+                        "changed": self._changed_date(h), "status": h["status"],
+                        "truncated": h["truncated"], "text": h["text"]} for h in hits]
+        else:
+            results = search(self.vault, query, type, project, limit)
+        out: dict[str, Any] = {"results": results}
+        if not results:
             out["hint"] = "Nothing matched. Retry with fewer words or synonyms; `schema` lists the types."
         return out
+
+    def _fm_offset(self, file_lines: list[str]) -> int:
+        """Lines of a page file above the body: the frontmatter block plus the blank line vault.write puts after it."""
+        if file_lines and file_lines[0] == "---":
+            for i in range(1, len(file_lines)):
+                if file_lines[i] == "---":
+                    return i + 2 if i + 1 < len(file_lines) and not file_lines[i + 1].strip() else i + 1
+        return 0
+
+    def _changed_date(self, hit: dict) -> str | None:
+        """Newest per-line blame date of a section unit, cached per page body; `updated` when git cannot say."""
+        note = self.vault.notes[hit["slug"]]
+        cached = self._date_cache.get(note.slug)
+        if cached is None or cached[0] != note.body:
+            dates, offset = None, 0
+            path = self.vault.path_for(note.type, note.slug)
+            try:
+                file_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                file_lines = []
+            if file_lines:
+                body_lines = note.body.splitlines()
+                n = len(file_lines) - len(body_lines)
+                offset = n if 0 <= n and file_lines[n:] == body_lines else self._fm_offset(file_lines)
+                dates = self.git.line_dates(self.vault.rel(path))
+            cached = (note.body, dates, offset)
+            self._date_cache[note.slug] = cached
+        _, dates, offset = cached
+        window = dates[offset + hit["start"]:offset + hit["end"] + 1] if dates else []
+        return max(window) if window else note.meta.get("updated")
 
     def get(self, slug: str, section: str | None = None, outline: bool = False) -> dict[str, Any]:
         if section and outline:

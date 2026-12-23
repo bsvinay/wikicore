@@ -42,7 +42,8 @@ def units(note: Note) -> list[dict]:
         if not text:
             return
         status = "history" if page_history or any(_is_history_heading(t) for t in path) else "current"
-        out.append({"slug": note.slug, "section": section, "status": status, "text": text})
+        out.append({"slug": note.slug, "section": section, "status": status, "text": text,
+                    "start": start, "end": end - 1})
 
     if splits:
         push("(top)", 0, splits[0][0], [])
@@ -221,6 +222,7 @@ class SectionIndex:
             for w in index_terms(u["text"]):
                 tf[w] = tf.get(w, 0) + 1
             out.append({"slug": u["slug"], "section": u["section"], "status": u["status"], "text": u["text"],
+                        "start": u["start"], "end": u["end"],
                         "tf": tf, "length": sum(tf.values()), "names": names, "unit_order": order,
                         "hw": set(index_terms(u["section"].split(" > ")[-1]))})
         return out
@@ -291,7 +293,8 @@ class SectionIndex:
                 break
             u = r.pop("unit")
             text, truncated = excerpt(u["text"], weights, min(1500, budget))
-            r.update({"title": notes[r["slug"]].title, "text": text, "truncated": truncated})
+            r.update({"title": notes[r["slug"]].title, "text": text, "truncated": truncated,
+                      "start": u["start"], "end": u["end"]})
             budget -= len(text)
             final.append(r)
         return final

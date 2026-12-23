@@ -32,12 +32,15 @@ DEFAULTS: dict[str, str] = {
                  "(your memory, past chats, local memory files) into this wiki. Call when the owner says 'bootstrap the wiki'. "
                  "Call again with done=true and a summary (and, if known, `created` / `updated` page counts) when finished. "
                  "`as_client` overrides which assistant you are (claude-code, claude-ai, chatgpt).",
-    "search": "Search the wiki (titles, aliases, frontmatter, text). Use before answering about any person, org, "
-              "project, paper or concept the user mentions. A few keywords, not a sentence; optionally filter by "
-              "`type` or by `project` slug. Returns slugs for `get`. If nothing comes back, retry with synonyms or fewer words.",
+    "search": "Search the wiki. view=\"sections\" (best for looking up a fact such as an address, port, key name or how "
+              "to update something) returns up to 5 dated passages with the text itself; cite the slug and section, and "
+              "status \"history\" means it may be outdated. view=\"pages\" (default) searches titles, aliases, frontmatter "
+              "and text. Use before answering about any person, org, project, paper or concept the user mentions. A few "
+              "keywords, not a sentence; optionally filter by `type` or by `project` slug. If nothing comes back, retry "
+              "with synonyms or fewer words.",
     "get": "Read one page in full, with the slugs of pages that link to it. On long pages, use `outline=true` "
-           "for the heading list or `section=` (heading text or full path) for just one section first. "
-           "Unknown slugs return `did_you_mean`.",
+           "for the heading list or `section=` (heading text or full path) for just one section first; a slug and "
+           "section from a section search can be passed directly. Unknown slugs return `did_you_mean`.",
     "related": "Pages one link away from a page, in both directions.",
     "list_notes": "List every page of one type, optionally filtered by frontmatter fields (exact match, or membership for list fields).",
     "recent": "The latest changes to the wiki, newest first.",
@@ -87,8 +90,9 @@ def _run(f: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 
 def _tools(wiki: Wiki) -> dict[str, tuple[Callable[..., Any], ToolAnnotations]]:
-    def search(query: str, type: str | None = None, project: str | None = None, limit: int = 10) -> dict[str, Any]:
-        return _run(lambda: wiki.search(query, type, project, limit))
+    def search(query: str, type: str | None = None, project: str | None = None, limit: int = 10,
+               view: str = "pages") -> dict[str, Any]:
+        return _run(lambda: wiki.search(query, type, project, limit, view))
 
     def get(slug: str, section: str | None = None, outline: bool = False) -> dict[str, Any]:
         if section is None and not outline:
