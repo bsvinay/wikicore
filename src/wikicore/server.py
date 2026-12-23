@@ -35,7 +35,9 @@ DEFAULTS: dict[str, str] = {
     "search": "Search the wiki (titles, aliases, frontmatter, text). Use before answering about any person, org, "
               "project, paper or concept the user mentions. A few keywords, not a sentence; optionally filter by "
               "`type` or by `project` slug. Returns slugs for `get`. If nothing comes back, retry with synonyms or fewer words.",
-    "get": "Read one page in full, with the slugs of pages that link to it. Unknown slugs return `did_you_mean`.",
+    "get": "Read one page in full, with the slugs of pages that link to it. On long pages, use `outline=true` "
+           "for the heading list or `section=` (heading text or full path) for just one section first. "
+           "Unknown slugs return `did_you_mean`.",
     "related": "Pages one link away from a page, in both directions.",
     "list_notes": "List every page of one type, optionally filtered by frontmatter fields (exact match, or membership for list fields).",
     "recent": "The latest changes to the wiki, newest first.",
@@ -88,8 +90,10 @@ def _tools(wiki: Wiki) -> dict[str, tuple[Callable[..., Any], ToolAnnotations]]:
     def search(query: str, type: str | None = None, project: str | None = None, limit: int = 10) -> dict[str, Any]:
         return _run(lambda: wiki.search(query, type, project, limit))
 
-    def get(slug: str) -> dict[str, Any]:
-        return _run(lambda: wiki.get(slug))
+    def get(slug: str, section: str | None = None, outline: bool = False) -> dict[str, Any]:
+        if section is None and not outline:
+            return _run(lambda: wiki.get(slug))
+        return _run(lambda: wiki.get(slug, section, outline))
 
     def related(slug: str) -> dict[str, Any]:
         return _run(lambda: wiki.related(slug))

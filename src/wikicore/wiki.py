@@ -22,8 +22,8 @@ from wikicore.gitops import Git
 from wikicore.repos import Repos
 from wikicore.schema import SCHEMA_DIR, TypeSchema
 from wikicore.search import mentions, search, terms
-from wikicore.vault import (SERVER_OWNED, Note, Vault, VaultError, check_slug, edit_section, links_in,
-                            get_section, merge_frontmatter, render_index, slugify)
+from wikicore.vault import (SERVER_OWNED, Note, Vault, VaultError, check_slug, edit_section, find_section,
+                            links_in, get_section, merge_frontmatter, render_index, section_outline, slugify)
 
 log = logging.getLogger(__name__)
 
@@ -106,10 +106,21 @@ class Wiki:
             out["hint"] = "Nothing matched. Retry with fewer words or synonyms; `schema` lists the types."
         return out
 
-    def get(self, slug: str) -> dict[str, Any]:
+    def get(self, slug: str, section: str | None = None, outline: bool = False) -> dict[str, Any]:
+        if section and outline:
+            raise VaultError("`section` and `outline` are alternatives: pass one, not both")
         n = self.vault.get(slug)
         if not n:
             return {"found": False, "did_you_mean": self.vault.suggest(slug)}
+        if outline:
+            return {"found": True, "slug": n.slug, "type": n.type, "title": n.title,
+                    "outline": section_outline(n.body)}
+        if section:
+            r = find_section(n.body, section)
+            out: dict[str, Any] = {"found": True, "slug": n.slug, "type": n.type, "title": n.title,
+                                   "updated": n.meta.get("updated")}
+            out.update(r)
+            return out
         return {"found": True, "slug": n.slug, "type": n.type, "frontmatter": n.meta, "body": n.body,
                 "backlinks": sorted(self.vault.backlinks.get(slug, ())), "warnings": n.warnings}
 

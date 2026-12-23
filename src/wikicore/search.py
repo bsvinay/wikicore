@@ -8,23 +8,60 @@ import unicodedata
 from wikicore.vault import Note, Vault, links_in, slugify
 
 WORD = re.compile(r"\w+")
+PREFIXES = ("ct", "vm", "gpu")
+MACHINE_RE = re.compile(r"^(ct|vm|gpu)(\d+)$")
+
+
+def _words(text: str) -> list[str]:
+    t = unicodedata.normalize("NFKD", text).casefold()
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return WORD.findall(t.replace("_", " "))
+
+
+def _join_machines(words: list[str]) -> list[str]:
+    """Merge split machine names: `ct`, `1204` -> `ct1204` (digits kept as written)."""
+    out, i = [], 0
+    while i < len(words):
+        if i + 1 < len(words) and words[i] in PREFIXES and words[i + 1].isdigit():
+            out.append(words[i] + words[i + 1])
+            i += 2
+        else:
+            out.append(words[i])
+            i += 1
+    return out
 
 
 def terms(text: str) -> list[str]:
-    t = unicodedata.normalize("NFKD", text).casefold()
-    t = "".join(c for c in t if not unicodedata.combining(c))
-    return [w for w in WORD.findall(t.replace("_", " ")) if len(w) > 1]
+    return [w for w in _words(text) if len(w) > 1]
+
+
+def index_terms(text: str) -> list[str]:
+    """Both forms, so a machine name matches however it was written on the page."""
+    words = _words(text)
+    return [w for w in terms(text) + _join_machines(words) if len(w) > 1]
+
+
+def query_terms(text: str) -> list[str]:
+    """Machine names in joined form only: `ct 1204` searches for `ct1204`, never for a bare `ct`."""
+    return [w for w in _join_machines(_words(text)) if len(w) > 1]
+
+
+def _forms(q: str) -> list[str]:
+    """A query word and its alternate spellings: `ct1204` also matches the line text `ct 1204`."""
+    m = MACHINE_RE.match(q)
+    return [q, f"{m.group(1)} {m.group(2)}"] if m else [q]
 
 
 def _snippet(n: Note, qs: list[str]) -> str:
     for line in n.body.splitlines():
-        if any(q in line.lower() for q in qs) and not line.startswith("#"):
+        low = line.lower()
+        if any(q in low for w in qs for q in _forms(w)) and not line.startswith("#"):
             return line.strip()[:200]
     return n.summary()
 
 
 def search(vault: Vault, query: str, type: str | None = None, project: str | None = None, limit: int = 10) -> list[dict]:
-    qs = terms(query)
+    qs = query_terms(query)
     if not qs:
         return []
     proj = slugify(project) if project else None
@@ -34,10 +71,10 @@ def search(vault: Vault, query: str, type: str | None = None, project: str | Non
             continue
         if proj and n.slug != proj and proj not in links_in(n.meta.get("projects")):
             continue
-        title = set(terms(f"{n.title} {n.slug}"))
-        alias = set(terms(" ".join(n.aliases)))
-        meta = set(terms(" ".join(str(v) for k, v in n.meta.items() if k not in ("title", "aliases"))))
-        body = terms(n.body)
+        title = set(index_terms(f"{n.title} {n.slug}"))
+        alias = set(index_terms(" ".join(n.aliases)))
+        meta = set(index_terms(" ".join(str(v) for k, v in n.meta.items() if k not in ("title", "aliases"))))
+        body = index_terms(n.body)
         words = title | alias | meta | set(body)
         score = matched = 0
         for q in qs:
@@ -57,12 +94,12 @@ def search(vault: Vault, query: str, type: str | None = None, project: str | Non
 
 def mentions(vault: Vault, text: str, limit: int = 15) -> list[dict]:
     """Existing pages whose title or alias appears in `text` (names of 2+ characters)."""
-    hay = f" {' '.join(terms(text))} "
+    hay = f" {' '.join(query_terms(text))} "
     out = []
     for n in vault.notes.values():
         if n.type == "source":
             continue
-        names = {" ".join(terms(x)) for x in (n.title, n.slug, *n.aliases)}
+        names = {" ".join(query_terms(x)) for x in (n.title, n.slug, *n.aliases)}
         if any(len(name) >= 2 and f" {name} " in hay for name in names):
             out.append({"slug": n.slug, "type": n.type, "title": n.title})
     return out[:limit]

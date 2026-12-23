@@ -228,6 +228,45 @@ def _find_heading(lines: list[str], section: str) -> tuple[int, int] | None:
     return None
 
 
+def _entries(body: str) -> list[dict[str, Any]]:
+    """One dict per real heading (fenced `#` lines are not headings): full path, heading text, level,
+    chars and text of the section. Text above the first heading gets a `(top)` entry when it is there."""
+    lines = body.splitlines()
+    heads = _headings(lines)
+    out: list[dict[str, Any]] = []
+    first = heads[0][0] if heads else len(lines)
+    top = "\n".join(lines[:first]).strip()
+    if top:
+        out.append({"section": "(top)", "heading": "(top)", "level": 0, "chars": len(top), "text": top})
+    stack: list[tuple[int, str]] = []
+    for k, (i, level, text) in enumerate(heads):
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        end = next((j for j, lv, _ in heads[k + 1:] if lv <= level), len(lines))
+        body_text = "\n".join(lines[i + 1:end]).strip()
+        out.append({"section": " > ".join([t for _, t in stack] + [text]), "heading": text,
+                    "level": level, "chars": len(body_text), "text": body_text})
+        stack.append((level, text))
+    return out
+
+
+def section_outline(body: str) -> list[dict[str, Any]]:
+    return [{k: e[k] for k in ("section", "level", "chars")} for e in _entries(body)]
+
+
+def find_section(body: str, section: str) -> dict[str, Any]:
+    """Locate a section by heading text or full path (case-insensitive; `(top)` is the text above the
+    first heading). Ambiguous headings list their paths as `choices`; misses list all sections."""
+    q = section.strip().casefold()
+    entries = _entries(body)
+    matches = [e for e in entries if q in (e["heading"].casefold(), e["section"].casefold())]
+    if len(matches) == 1:
+        return {"section_found": True, "section": matches[0]["section"], "text": matches[0]["text"]}
+    if matches:
+        return {"section_found": False, "choices": [m["section"] for m in matches]}
+    return {"section_found": False, "sections": [e["section"] for e in entries]}
+
+
 def get_section(body: str, section: str) -> str | None:
     lines = body.splitlines()
     found = _find_heading(lines, section)
