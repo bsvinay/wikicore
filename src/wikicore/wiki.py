@@ -86,12 +86,17 @@ def _section_spans(body: str) -> list[tuple[str, int, int]]:
     return out
 
 
+def _innermost_section(spans: list[tuple[str, int, int]], body: str, off: int) -> str:
+    """Name of the innermost section span containing the given body offset."""
+    line = body.count("\n", 0, off)
+    return next((s[0] for s in reversed(spans) if s[1] <= line < s[2]), "(top)")
+
+
 def _section_names(spans: list[tuple[str, int, int]], body: str, offsets: list[int]) -> list[str]:
     """Section names of the given body offsets, in order of first occurrence, no repeats."""
     out: list[str] = []
     for off in offsets:
-        line = body.count("\n", 0, off)
-        name = next((s[0] for s in spans if s[1] <= line < s[2]), "(top)")
+        name = _innermost_section(spans, body, off)
         if name not in out:
             out.append(name)
     return out
@@ -600,7 +605,7 @@ class Wiki:
             text = body[:off] + new + body[off + len(old):]
             meta = {**n.meta, "updated": self._today()}
             paths = [self.vault.write(Note(n.slug, n.type, meta, text))]
-            where = name or next((s[0] for s in spans if s[1] <= body.count("\n", 0, off) < s[2]), "(top)")
+            where = _innermost_section(spans, body, off)
             return paths, f"{n.slug} §{where}", {
                 "updated": True, "slug": n.slug, "section": where,
                 "warnings": self.vault.notes[n.slug].warnings,

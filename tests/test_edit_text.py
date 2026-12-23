@@ -157,6 +157,49 @@ def test_edit_text_two_threads_both_survive(wiki, vault_dir, page):
     assert int(git(vault_dir, "rev-list", "--count", "HEAD")) == n_before + 2   # one commit per edit
 
 
+NESTED_BODY = """## Setup
+
+Plain setup text.
+
+### Areas
+
+Area alpha marker.
+
+### A
+
+Shared token here.
+
+### B
+
+Shared token again.
+"""
+
+
+@pytest.fixture
+def nested(wiki, vault_dir, write_page):
+    write_page("people", "nested-page", "title: Nested Page", NESTED_BODY)
+    wiki.vault.load()
+    return "nested-page"
+
+
+def test_edit_text_innermost_section(wiki, nested):
+    r = wiki.edit_text(nested, "tester", "Area alpha marker", "Area beta marker")
+    assert r["section"] == "Setup > Areas"
+
+
+def test_edit_text_ambiguous_lists_both_inner_sections(wiki, nested):
+    with pytest.raises(VaultError) as e:
+        wiki.edit_text(nested, "tester", "Shared token", "x")
+    assert "Setup > A, Setup > B" in str(e.value)
+    r = wiki.edit_text(nested, "tester", "Shared token", "x", section="Setup > A")
+    assert r["section"] == "Setup > A"
+
+
+def test_edit_text_section_directly_under_heading(wiki, nested):
+    r = wiki.edit_text(nested, "tester", "Plain setup text", "Plain setup text!")
+    assert r["section"] == "Setup"
+
+
 def test_changed_date_invalid_slug_name_uses_updated(wiki, vault_dir, write_page):
     write_page("people", "Ada Lovelace", "title: Ada Lovelace\nupdated: 2020-01-01", BODY)
     wiki.vault.load()
