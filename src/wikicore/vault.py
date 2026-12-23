@@ -244,8 +244,8 @@ def _entries(body: str) -> list[dict[str, Any]]:
             stack.pop()
         end = next((j for j, lv, _ in heads[k + 1:] if lv <= level), len(lines))
         body_text = "\n".join(lines[i + 1:end]).strip()
-        out.append({"section": " > ".join([t for _, t in stack] + [text]), "heading": text,
-                    "level": level, "chars": len(body_text), "text": body_text})
+        out.append({"section": " > ".join([t for _, t in stack] + [text]), "heading": text, "level": level,
+                    "chars": len(body_text), "text": body_text, "line": i})
         stack.append((level, text))
     counts: dict[str, int] = {}
     for e in out:
