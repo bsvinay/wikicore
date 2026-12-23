@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from wikicore.config import Config
-from wikicore.search import mentions, search
+from wikicore.search import index_terms, mentions, search, terms
 from wikicore.vault import Vault, VaultError, find_section, section_outline
 from wikicore.wiki import Wiki
 
@@ -118,6 +118,42 @@ def test_b4_mentions_still_works(vault):
     got = {m["slug"] for m in mentions(vault, "Check the CT 1205 rack and the vm-7 box.")}
     assert got == {"rack-a", "rack-b", "vm-x"}
     assert {m["slug"] for m in mentions(vault, "lunch with Ada")} == set()
+
+
+# ── D: index_terms is terms() plus machine extras, snippets ignore spelling ─
+
+def test_d1_index_terms_keeps_terms_and_adds_only_machine_forms():
+    assert index_terms("wikicore restart notes") == terms("wikicore restart notes")
+    assert index_terms("CT 1205").count("ct1205") == 1
+    assert index_terms("ct-1205") == ["ct", "1205", "ct1205"]
+    assert index_terms("ct_1205") == ["ct", "1205", "ct1205"]
+    assert index_terms("CT1205") == ["ct1205", "ct", "1205"]
+
+
+def test_d2_joined_page_found_by_digits_only_query(vault_dir, write_page):
+    write_page("concepts", "joined", "title: Joined", "Rack ct1205 is online.")
+    v = Vault(vault_dir)
+    v.load()
+    assert "joined" in {h["slug"] for h in search(v, "1205")}
+
+
+@pytest.mark.parametrize("query", ["ct1204", "ct 1204"])
+@pytest.mark.parametrize("spelling", ["CT 1204", "CT-1204", "CT_1204", "CT1204"])
+def test_d3_snippet_matches_any_spelling(vault_dir, write_page, query, spelling):
+    write_page("concepts", "sp", "title: Sp", f"Lead line.\n{spelling} needs a reboot.\n")
+    v = Vault(vault_dir)
+    v.load()
+    hit = {h["slug"]: h for h in search(v, query)}
+    assert hit["sp"]["snippet"] == f"{spelling} needs a reboot."
+
+
+def test_d4_snippet_does_not_match_a_longer_machine_number(vault_dir, write_page):
+    write_page("concepts", "longer", "title: Longer",
+               "Only gpu10 is busy.\nThe gpu1 box is fine.\ngpu 10 also busy.\n")
+    v = Vault(vault_dir)
+    v.load()
+    hit = {h["slug"]: h for h in search(v, "gpu1")}
+    assert hit["longer"]["snippet"] == "The gpu1 box is fine."
 
 
 # ── C: no secrets or state in git ──────────────────────────────────────────

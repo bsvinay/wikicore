@@ -36,9 +36,19 @@ def terms(text: str) -> list[str]:
 
 
 def index_terms(text: str) -> list[str]:
-    """Both forms, so a machine name matches however it was written on the page."""
+    """`terms(text)` unchanged, plus only the extra machine-name forms."""
     words = _words(text)
-    return [w for w in terms(text) + _join_machines(words) if len(w) > 1]
+    extra, i = [], 0
+    while i < len(words):
+        if i + 1 < len(words) and words[i] in PREFIXES and words[i + 1].isdigit():
+            extra.append(words[i] + words[i + 1])
+            i += 2
+            continue
+        m = MACHINE_RE.match(words[i])
+        if m:
+            extra.extend([m.group(1), m.group(2)])
+        i += 1
+    return terms(text) + [w for w in extra if len(w) > 1]
 
 
 def query_terms(text: str) -> list[str]:
@@ -46,16 +56,19 @@ def query_terms(text: str) -> list[str]:
     return [w for w in _join_machines(_words(text)) if len(w) > 1]
 
 
-def _forms(q: str) -> list[str]:
-    """A query word and its alternate spellings: `ct1204` also matches the line text `ct 1204`."""
+def _snippet_re(q: str) -> "re.Pattern[str]":
+    """A machine name matches however it was written; every other word is a plain substring."""
     m = MACHINE_RE.match(q)
-    return [q, f"{m.group(1)} {m.group(2)}"] if m else [q]
+    if not m:
+        return re.compile(re.escape(q))
+    return re.compile(rf"\b{m.group(1)}[\s_-]*{m.group(2)}(?!\d)")
 
 
 def _snippet(n: Note, qs: list[str]) -> str:
+    pats = [_snippet_re(q) for q in qs]
     for line in n.body.splitlines():
         low = line.lower()
-        if any(q in low for w in qs for q in _forms(w)) and not line.startswith("#"):
+        if any(p.search(low) for p in pats) and not line.startswith("#"):
             return line.strip()[:200]
     return n.summary()
 
