@@ -4,3 +4,9 @@ __pycache__/
 .deploy.env
 .pytest_cache/
 .superpowers/
+# keys, sign-in data, settings and vaults: never commit (this repo is public)
+state/
+tokens.json*
+oauth.json*
+*.env
+/vault/
