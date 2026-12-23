@@ -6,7 +6,7 @@ import math
 import re
 import threading
 
-from wikicore.search import _snippet_re, _words, index_terms, query_terms
+from wikicore.search import MACHINE_RE, _snippet_re, _words, index_terms, query_terms
 from wikicore.vault import Note, _entries, _headings, links_in, slugify
 
 HISTORY_HEADINGS = {"history", "log", "update log", "change history", "checkpoints"}
@@ -205,6 +205,18 @@ def _name_words(note: Note) -> set[str]:
     return set(index_terms(f"{note.title} {' '.join(note.aliases)}")) | set(_joined(words))
 
 
+def _bm25(tf: dict[str, int], length: float, hw: set[str], names: set[str],
+          qs: list[str], idf: dict[str, float], avgdl: float) -> float:
+    score = 0.0
+    for q in qs:
+        t = tf.get(q, 0)
+        tfq = t + (2 if q in hw else 0) + (1.5 if q in names and MACHINE_RE.match(q) else 0.3 if q in names else 0)
+        if not tfq:
+            continue
+        score += idf[q] * tfq * (K1 + 1) / (tfq + K1 * (1 - B + B * length / avgdl))
+    return score
+
+
 class SectionIndex:
     """Cache of per-unit word counts; a page is only re-counted when its body, title, aliases, type
     or status changed. Safe for several threads to search at once."""
@@ -221,10 +233,16 @@ class SectionIndex:
             tf: dict[str, int] = {}
             for w in index_terms(u["text"]):
                 tf[w] = tf.get(w, 0) + 1
+            passages = []
+            for it in _items(u["text"]):
+                ptf: dict[str, int] = {}
+                for w in index_terms("\n".join(it["lines"])):
+                    ptf[w] = ptf.get(w, 0) + 1
+                passages.append((ptf, sum(ptf.values())))
             out.append({"slug": u["slug"], "section": u["section"], "status": u["status"], "text": u["text"],
                         "start": u["start"], "end": u["end"],
                         "tf": tf, "length": sum(tf.values()), "names": names, "unit_order": order,
-                        "hw": set(index_terms(u["section"].split(" > ")[-1]))})
+                        "hw": set(index_terms(u["section"].split(" > ")[-1])), "passages": passages})
         return out
 
     def _snapshot(self, notes: dict[str, Note]) -> list[tuple[str, list[dict]]]:
@@ -261,17 +279,16 @@ class SectionIndex:
         n = len(all_units)
         avgdl = sum(u["length"] for u in all_units) / n or 1.0
         df = {q: sum(1 for u in all_units if u["tf"].get(q) or q in u["hw"] or q in u["names"]) for q in qs}
+        idf = {q: math.log(1 + (n - df[q] + 0.5) / (df[q] + 0.5)) for q in qs}
         scored: list[tuple[float, str, int, int, dict]] = []
         for page_order, (slug, us) in enumerate(pages):
             for u in us:
-                score = 0.0
-                for q in qs:
-                    t = u["tf"].get(q, 0)
-                    tf = t + (2 if q in u["hw"] else 0) + (0.3 if q in u["names"] else 0)
-                    if not tf:
-                        continue
-                    idf = math.log(1 + (n - df[q] + 0.5) / (df[q] + 0.5))
-                    score += idf * tf * (K1 + 1) / (tf + K1 * (1 - B + B * u["length"] / avgdl))
+                score = _bm25(u["tf"], u["length"], u["hw"], u["names"], qs, idf, avgdl)
+                if u["length"] > avgdl:
+                    for ptf, plen in u["passages"]:
+                        p = _bm25(ptf, max(plen, avgdl / 2), u["hw"], u["names"], qs, idf, avgdl)
+                        if p > score:
+                            score = p
                 if not score:
                     continue
                 if u["status"] == "history":

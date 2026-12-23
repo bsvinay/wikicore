@@ -286,3 +286,43 @@ def test_search_total_text_within_6000_and_stops_under_200_left():
     assert sum(len(h["text"]) for h in hits) <= 6000
     assert len(hits) == 4  # 4 x 1499 leaves 4 chars < 200, so the 5th and 6th are not added
     assert all(h["truncated"] for h in hits)
+
+
+def test_table_row_with_all_query_words_beats_short_section():
+    rows = ["| item | note |", "|---|---|"] + [f"| r{i} | fill fill |" for i in range(60)]
+    rows[30] = "| needle alpha | beta |"
+    notes = {"long": n("long", "## Table\n" + "\n".join(rows)),
+             "short": n("short", "## S\nneedle")}
+    hits = SectionIndex().search(notes, "needle alpha beta")
+    assert hits[0]["slug"] == "long" and hits[0]["section"] == "Table"
+
+
+def test_spread_query_words_get_no_passage_advantage():
+    from wikicore.sections import B, K1
+    notes = {"s": n("s", "## S\nalpha pad\nbeta pad\ngamma pad\n" + "pad pad\n" * 5),
+             "f": n("f", "## F\n" + "pad " * 60)}
+    hits = SectionIndex().search(notes, "alpha", limit=10)
+    # s is 16 words, below the 38-word average, so no passages are scored: the whole score stands
+    idf = math.log(1 + (2 - 1 + 0.5) / (1 + 0.5))  # df=1
+    score = idf * 1 * (K1 + 1) / (1 + K1 * (1 - B + B * 16 / 38))
+    assert len(hits) == 1 and abs(hits[0]["score"] - score) < 1e-9
+
+
+def test_machine_name_title_beats_single_body_mention():
+    notes = {"ct": n("ct", "## Ops\n" + "note " * 30, title="CT 1203 wikicore"),
+             "m1": n("m1", "## Misc\n" + "note " * 30 + "ct1203"),
+             "m2": n("m2", "## Misc\n" + "filler " * 31 + "ct1203")}
+    hits = SectionIndex().search(notes, "What runs on CT 1203?", limit=10)
+    assert hits[0]["slug"] == "ct" and hits[0]["section"] == "Ops"
+
+
+def test_cache_recounts_once_per_changed_page_with_passages():
+    rows = ["| a | b |", "|---|---|"] + [f"| r{i} | x |" for i in range(40)]
+    notes = {"a": n("a", "## Table\n" + "\n".join(rows)), "b": n("b", "## S\nneedle")}
+    idx = SectionIndex()
+    idx.search(notes, "needle")
+    assert idx.recomputes == 2
+    rows[5] = "| r5 | y |"
+    notes["a"] = n("a", "## Table\n" + "\n".join(rows))
+    idx.search(notes, "needle")
+    assert idx.recomputes == 3
