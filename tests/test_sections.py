@@ -221,6 +221,38 @@ def test_excerpt_no_positive_items_returns_first_lines_that_fit():
     assert got == "alpha one\nalpha two"
 
 
+def test_excerpt_never_empty_when_first_item_too_long_or_header_eats_space():
+    got, trunc = excerpt("y" * 2000, {"zzz": 1.0}, max_chars=100)
+    assert trunc and 0 < len(got) <= 100 and "y" in got
+    row = "| " + "needle " * 100 + " |"
+    text = "\n".join(["| head |", "|---|", row])
+    got, trunc = excerpt(text, {"needle": 1.0}, max_chars=100)
+    assert trunc and 0 < len(got) <= 100 and "needle" in got
+    big = "| " + "h" * 200 + " |"
+    got, trunc = excerpt("\n".join([big, "|---|", row]), {"needle": 1.0}, max_chars=100)
+    assert trunc and 0 < len(got) <= 100 and "needle" in got and "h" * 200 not in got
+
+
+def test_excerpt_drops_items_worth_less_than_a_quarter_of_the_best():
+    text = ("alpha needle beta " + "p" * 100 + "\n" + "gamma common " + "q" * 100
+            + "\n" + "z" * 600)
+    got, trunc = excerpt(text, {"needle": 5.0, "common": 0.1}, max_chars=500)
+    assert trunc and "needle" in got and "gamma" not in got
+
+
+def test_excerpt_ellipsis_only_between_items_not_blank_lines():
+    text = "needle one\n\n\nneedle two\n" + "filler " * 100
+    got, trunc = excerpt(text, {"needle": 1.0}, max_chars=40)
+    assert trunc and got.splitlines() == ["needle one", "needle two"]
+
+
+def test_window_finds_machine_name_in_every_spelling():
+    from wikicore.sections import _window
+    for spelling in ("CT 1203", "ct-1203", "ct1203"):
+        text = "pad pad pad " * 20 + spelling + " tail " * 20
+        assert spelling in _window(text, {"ct1203": 3.0}, 30)
+
+
 def test_excerpt_value_is_sum_of_distinct_query_words_and_fits():
     text = ("lonely needle line " * 40) + "\n" + ("needle alpha beta " * 40) + "\n" + "z" * 1600
     got, trunc = excerpt(text, {"needle": 1.0, "alpha": 1.0, "beta": 1.0}, max_chars=200)

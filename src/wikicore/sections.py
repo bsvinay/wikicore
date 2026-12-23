@@ -6,7 +6,7 @@ import math
 import re
 import threading
 
-from wikicore.search import _words, index_terms, query_terms
+from wikicore.search import _snippet_re, _words, index_terms, query_terms
 from wikicore.vault import Note, _entries, _headings, links_in, slugify
 
 HISTORY_HEADINGS = {"history", "log", "update log", "change history", "checkpoints"}
@@ -114,9 +114,11 @@ def _window(text: str, weights: dict[str, float], max_chars: int) -> str:
     low = text.lower()
     pos = -1
     for q in weights:
-        p = low.find(q) if q else -1
-        if p >= 0 and (pos < 0 or p < pos):
-            pos = p
+        if not q:
+            continue
+        m = _snippet_re(q).search(low)
+        if m and (pos < 0 or m.start() < pos):
+            pos = m.start()
     if pos < 0:
         return text[:max_chars]
     start = max(0, min(pos - max(1, max_chars) // 2, max(0, len(text) - max_chars)))
@@ -143,6 +145,8 @@ def excerpt(text: str, weights: dict[str, float], max_chars: int = 1500) -> tupl
     used = 0
     positives = sorted((i for i in range(len(items)) if value[i] > 0), key=lambda i: (-value[i], i))
     if positives:
+        cut = 0.25 * value[positives[0]]
+        positives = [i for i in positives if value[i] >= cut]
         for idx in positives:
             it = items[idx]
             joined = "\n".join(it["lines"])
@@ -162,20 +166,35 @@ def excerpt(text: str, weights: dict[str, float], max_chars: int = 1500) -> tupl
                         if j is not None and j != idx and j not in chosen:
                             chosen.append(j)
                             used += cost(items[j])
+        if not chosen:
+            idx = positives[0]
+            it = items[idx]
+            t = it["table"]
+            hj = [j for j in heads[t] if j is not None and j != idx] if t >= 0 else []
+            room = max_chars - sum(cost(items[j]) for j in hj)
+            if t >= 0 and room >= 40:
+                it["lines"] = [_window("\n".join(it["lines"]), weights, room)]
+                chosen.append(idx)
+                chosen.extend(hj)
+            else:
+                it["lines"] = [_window("\n".join(it["lines"]), weights, max(1, max_chars - 1))]
+                chosen.append(idx)
     else:
         for idx, it in enumerate(items):
             if used + cost(it) > max_chars:
+                if not chosen and idx == 0:
+                    it["lines"] = [_window("\n".join(it["lines"]), weights, max(1, max_chars - 1))]
+                    chosen.append(0)
                 break
             chosen.append(idx)
             used += cost(it)
     out: list[str] = []
-    prev_end: int | None = None
+    prev: int | None = None
     for idx in sorted(chosen):
-        it = items[idx]
-        if prev_end is not None and it["start"] > prev_end + 1:
+        if prev is not None and idx > prev + 1:
             out.append("…")
-        out.extend(it["lines"])
-        prev_end = it["end"]
+        out.extend(items[idx]["lines"])
+        prev = idx
     result = "\n".join(out)
     return (result[:max_chars] if len(result) > max_chars else result), True
 
