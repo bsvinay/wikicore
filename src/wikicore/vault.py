@@ -228,6 +228,68 @@ def _find_heading(lines: list[str], section: str) -> tuple[int, int] | None:
     return None
 
 
+def _entries(body: str) -> list[dict[str, Any]]:
+    """One dict per real heading (fenced `#` lines are not headings): full path, heading text, level,
+    chars and text of the section. Text above the first heading gets a `(top)` entry when it is there."""
+    lines = body.splitlines()
+    heads = _headings(lines)
+    out: list[dict[str, Any]] = []
+    first = heads[0][0] if heads else len(lines)
+    top = "\n".join(lines[:first]).strip()
+    if top:
+        out.append({"section": "(top)", "heading": "(top)", "level": 0, "chars": len(top), "text": top})
+    stack: list[tuple[int, str]] = []
+    for k, (i, level, text) in enumerate(heads):
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        end = next((j for j, lv, _ in heads[k + 1:] if lv <= level), len(lines))
+        body_text = "\n".join(lines[i + 1:end]).strip()
+        out.append({"section": " > ".join([t for _, t in stack] + [text]), "heading": text, "level": level,
+                    "chars": len(body_text), "text": body_text, "line": i})
+        stack.append((level, text))
+    counts: dict[str, int] = {}
+    for e in out:
+        key = e["section"].casefold()
+        counts[key] = counts.get(key, 0) + 1
+    seen: dict[str, int] = {}
+    for e in out:
+        base = e["section"]
+        key = base.casefold()
+        if counts[key] > 1:
+            seen[key] = seen.get(key, 0) + 1
+            e["section"] = f"{base} #{seen[key]}"
+        e["base"] = base
+    return out
+
+
+def section_outline(body: str) -> list[dict[str, Any]]:
+    return [{k: e[k] for k in ("section", "level", "chars")} for e in _entries(body)]
+
+
+def find_section(body: str, section: str) -> dict[str, Any]:
+    """Locate a section by full name, heading text, or un-numbered full path (case-insensitive;
+    `(top)` is the text above the first heading). A full-name hit adds `other_matches` when other
+    sections share the heading text; several heading/path hits list numbered paths as `choices`;
+    misses list all sections."""
+    q = section.strip().casefold()
+    entries = _entries(body)
+    full = [e for e in entries if e["section"].casefold() == q]
+    if len(full) == 1:
+        hit = full[0]
+        out = {"section_found": True, "section": hit["section"], "text": hit["text"]}
+        others = [e["section"] for e in entries
+                  if e is not hit and e["heading"].casefold() == hit["heading"].casefold()]
+        if others:
+            out["other_matches"] = others
+        return out
+    matches = [e for e in entries if q in (e["heading"].casefold(), e["base"].casefold())]
+    if len(matches) == 1:
+        return {"section_found": True, "section": matches[0]["section"], "text": matches[0]["text"]}
+    if matches:
+        return {"section_found": False, "choices": [m["section"] for m in matches]}
+    return {"section_found": False, "sections": [e["section"] for e in entries]}
+
+
 def get_section(body: str, section: str) -> str | None:
     lines = body.splitlines()
     found = _find_heading(lines, section)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 
@@ -79,6 +80,18 @@ class Git:
         if r.returncode:
             self.commit_error = (r.stderr or r.stdout).strip() or "commit failed"
         return r.returncode == 0
+
+    def line_dates(self, path: str) -> list[str] | None:
+        """One YYYY-MM-DD per line of `path` (git blame author-time, local time zone), newest last;
+        None when there is no repo or git fails. Lines not committed yet carry the current time."""
+        if not self.is_repo():
+            return None
+        r = self._run("blame", "-w", "--line-porcelain", "--", path)
+        if r.returncode:
+            return None
+        dates = [datetime.fromtimestamp(int(line[12:])).date().isoformat()
+                 for line in r.stdout.splitlines() if line.startswith("author-time ")]
+        return dates or None
 
     def push(self) -> str | None:
         if not self.push_enabled or not self.has_remote():
