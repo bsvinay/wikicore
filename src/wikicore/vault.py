@@ -247,6 +247,18 @@ def _entries(body: str) -> list[dict[str, Any]]:
         out.append({"section": " > ".join([t for _, t in stack] + [text]), "heading": text,
                     "level": level, "chars": len(body_text), "text": body_text})
         stack.append((level, text))
+    counts: dict[str, int] = {}
+    for e in out:
+        key = e["section"].casefold()
+        counts[key] = counts.get(key, 0) + 1
+    seen: dict[str, int] = {}
+    for e in out:
+        base = e["section"]
+        key = base.casefold()
+        if counts[key] > 1:
+            seen[key] = seen.get(key, 0) + 1
+            e["section"] = f"{base} #{seen[key]}"
+        e["base"] = base
     return out
 
 
@@ -255,11 +267,22 @@ def section_outline(body: str) -> list[dict[str, Any]]:
 
 
 def find_section(body: str, section: str) -> dict[str, Any]:
-    """Locate a section by heading text or full path (case-insensitive; `(top)` is the text above the
-    first heading). Ambiguous headings list their paths as `choices`; misses list all sections."""
+    """Locate a section by full name, heading text, or un-numbered full path (case-insensitive;
+    `(top)` is the text above the first heading). A full-name hit adds `other_matches` when other
+    sections share the heading text; several heading/path hits list numbered paths as `choices`;
+    misses list all sections."""
     q = section.strip().casefold()
     entries = _entries(body)
-    matches = [e for e in entries if q in (e["heading"].casefold(), e["section"].casefold())]
+    full = [e for e in entries if e["section"].casefold() == q]
+    if len(full) == 1:
+        hit = full[0]
+        out = {"section_found": True, "section": hit["section"], "text": hit["text"]}
+        others = [e["section"] for e in entries
+                  if e is not hit and e["heading"].casefold() == hit["heading"].casefold()]
+        if others:
+            out["other_matches"] = others
+        return out
+    matches = [e for e in entries if q in (e["heading"].casefold(), e["base"].casefold())]
     if len(matches) == 1:
         return {"section_found": True, "section": matches[0]["section"], "text": matches[0]["text"]}
     if matches:

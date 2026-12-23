@@ -71,7 +71,44 @@ def test_a4_unknown_section_lists_sections_and_duplicate_gives_choices(wiki):
     assert not g["section_found"] and "text" not in g
     assert g["sections"] == ["(top)", "Parent", "Parent > Child", "Notes"]
     d = wiki.get("dup", section="dup")
-    assert not d["section_found"] and d["choices"] == ["Dup", "Dup"]
+    assert not d["section_found"] and d["choices"] == ["Dup #1", "Dup #2"]
+
+
+BODY_NEST_DUP = ("## A\n\ntop a text\n\n## B\n\nb text\n\n### A\n\nnested a text\n")
+BODY_P_NOTES = "## P\n\np text\n\n### Notes\n\nnotes one\n\n### Notes\n\nnotes two\n"
+
+
+def test_a7_full_name_hit_adds_other_matches_on_shared_heading_text():
+    r = find_section(BODY_NEST_DUP, "A")
+    assert r["section_found"] and r["section"] == "A" and r["text"] == "top a text"
+    assert r["other_matches"] == ["B > A"]
+    r = find_section(BODY_NEST_DUP, "B > A")
+    assert r["section_found"] and r["section"] == "B > A" and r["text"] == "nested a text"
+    assert r["other_matches"] == ["A"]
+
+
+def test_a8_duplicate_headings_are_numbered_everywhere(wiki):
+    g = wiki.get("dup", outline=True)
+    assert [e["section"] for e in g["outline"]] == ["Dup #1", "Dup #2"]
+    d = wiki.get("dup", section="Dup")
+    assert not d["section_found"] and d["choices"] == ["Dup #1", "Dup #2"]
+    r = wiki.get("dup", section="dup #2")
+    assert r["section_found"] and r["section"] == "Dup #2" and r["text"] == "second dup"
+
+
+def test_a9_duplicate_under_parent_numbers_only_last_part():
+    r = find_section(BODY_P_NOTES, "P > Notes")
+    assert not r["section_found"] and r["choices"] == ["P > Notes #1", "P > Notes #2"]
+    names = [e["section"] for e in section_outline(BODY_P_NOTES)]
+    assert names == ["P", "P > Notes #1", "P > Notes #2"]
+
+
+def test_a10_every_outline_name_round_trips_to_same_chars():
+    for body in (BODY, BODY_NEST_DUP, BODY_P_NOTES, "## Dup\n\nfirst dup\n\n## Dup\n\nsecond dup\n"):
+        for e in section_outline(body):
+            r = find_section(body, e["section"])
+            assert r["section_found"] and r["section"] == e["section"]
+            assert len(r["text"]) == e["chars"]
 
 
 def test_a5_section_with_outline_raises_and_fenced_headings_never_count(wiki):
