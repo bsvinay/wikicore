@@ -21,6 +21,7 @@ class Config:
     github_token: str | None = None
     dev_client: str | None = None   # no auth; every call acts as this client (local development only)
     allowed_hosts: list[str] = field(default_factory=lambda: ["127.0.0.1", "localhost"])
+    sections_clients: list[str] = field(default_factory=list)  # these clients get view="sections" as the search default
 
     @property
     def public_host(self) -> str:
@@ -42,4 +43,5 @@ class Config:
             github_token=e("WIKICORE_GITHUB_TOKEN") or None,
             dev_client=e("WIKICORE_DEV_CLIENT") or None,
             allowed_hosts=[h for h in e("WIKICORE_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",") if h],
+            sections_clients=[c.strip() for c in e("WIKICORE_SECTIONS_CLIENTS", "").split(",") if c.strip()],
         )

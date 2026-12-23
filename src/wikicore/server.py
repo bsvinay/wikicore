@@ -34,7 +34,8 @@ DEFAULTS: dict[str, str] = {
                  "`as_client` overrides which assistant you are (claude-code, claude-ai, chatgpt).",
     "search": "Search the wiki. view=\"sections\" (best for looking up a fact such as an address, port, key name or how "
               "to update something) returns up to 5 dated passages with the text itself; cite the slug and section, and "
-              "status \"history\" means it may be outdated. view=\"pages\" (default) searches titles, aliases, frontmatter "
+              "status \"history\" means it may be outdated. view=\"pages\" (default unless the server returns "
+              "sections for your key) searches titles, aliases, frontmatter "
               "and text. Use before answering about any person, org, project, paper or concept the user mentions. A few "
               "keywords, not a sentence; optionally filter by `type` or by `project` slug. If nothing comes back, retry "
               "with synonyms or fewer words.",
@@ -94,7 +95,9 @@ def _run(f: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 def _tools(wiki: Wiki) -> dict[str, tuple[Callable[..., Any], ToolAnnotations]]:
     def search(query: str, type: str | None = None, project: str | None = None, limit: int = 10,
-               view: str = "pages") -> dict[str, Any]:
+               view: str | None = None) -> dict[str, Any]:
+        if view is None:
+            view = "sections" if client_of(wiki) in wiki.cfg.sections_clients else "pages"
         return _run(lambda: wiki.search(query, type, project, limit, view))
 
     def get(slug: str, section: str | None = None, outline: bool = False) -> dict[str, Any]:

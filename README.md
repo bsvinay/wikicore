@@ -85,6 +85,7 @@ Server name and instructions are read at startup, so changes to `_instructions.m
 | `WIKICORE_GITHUB_TOKEN` | unset | Token for cloning private GitHub repos (sent to github.com only). |
 | `WIKICORE_DEV_CLIENT` | unset | Turns auth off; every call acts as this client. Local development only. |
 | `WIKICORE_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated Host headers the server accepts. Add your domain. |
+| `WIKICORE_SECTIONS_CLIENTS` | unset | Comma-separated client (API key) names whose `search` calls default to `view="sections"`. |
 
 ### Code repos
 
