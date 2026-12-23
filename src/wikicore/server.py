@@ -55,6 +55,9 @@ DEFAULTS: dict[str, str] = {
     "update": "Change an existing page: append to or replace one `section` (a ## heading, created if missing), and/or merge "
               "`frontmatter` (lists are unioned, null removes a field). Prefer this over creating pages. Pass `source_id` "
               "when the content comes from a saved source: it marks the source filed. Sources themselves cannot be edited.",
+    "edit_text": "Correct one fact, row or sentence in a page: replaces `old` with `new` (empty `new` removes it); "
+                 "`old` must occur exactly once, compared exactly. Copy `old` exactly from `get` or a section search; "
+                 "with `section=` only that section is searched. Use `update` to add new text or rewrite a section.",
     "repos": "The code repos this wiki can read, with their project and when they were last fetched.",
     "register_repo": "Register a code repo (GitHub URL) so it can be read here; optionally link it to a `project` slug.",
     "repo_status": "Where a repo stands: branch, recent commits, README head, plus its project page's Status and Open sections.",
@@ -129,6 +132,9 @@ def _tools(wiki: Wiki) -> dict[str, tuple[Callable[..., Any], ToolAnnotations]]:
                frontmatter: dict[str, Any] | None = None, source_id: str | None = None) -> dict[str, Any]:
         return _run(lambda: wiki.update(slug, client_of(wiki), section, content, mode, frontmatter, source_id))
 
+    def edit_text(slug: str, old: str, new: str, section: str | None = None) -> dict[str, Any]:
+        return _run(lambda: wiki.edit_text(slug, client_of(wiki), old, new, section))
+
     def add_type(name: str, description: str, fields: dict[str, str] | None = None,
                  sections: list[str] | None = None, required: list[str] | None = None) -> dict[str, Any]:
         return _run(lambda: wiki.add_type(name, description, client_of(wiki), fields, sections, required))
@@ -158,6 +164,7 @@ def _tools(wiki: Wiki) -> dict[str, tuple[Callable[..., Any], ToolAnnotations]]:
         "recent": (recent, READ), "schema": (schema, READ), "status": (status, READ),
         "bootstrap": (bootstrap, WRITE),
         "save_source": (save_source, WRITE), "file": (file, WRITE), "update": (update, WRITE), "add_type": (add_type, WRITE),
+        "edit_text": (edit_text, WRITE),
     }
     return core | (repo_tools if wiki.repos.enabled else {})
 

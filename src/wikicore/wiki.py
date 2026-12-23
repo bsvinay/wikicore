@@ -23,8 +23,9 @@ from wikicore.repos import Repos
 from wikicore.schema import SCHEMA_DIR, TypeSchema
 from wikicore.search import mentions, search, terms
 from wikicore.sections import SectionIndex
-from wikicore.vault import (SERVER_OWNED, Note, Vault, VaultError, check_slug, edit_section, find_section,
-                            links_in, get_section, merge_frontmatter, render_index, section_outline, slugify)
+from wikicore.vault import (SERVER_OWNED, Note, Vault, VaultError, _headings, check_slug, edit_section,
+                            find_section, links_in, get_section, merge_frontmatter, render_index, section_outline,
+                            slugify)
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +53,60 @@ def _broken_msg(n: Note) -> str:
     first = (n.warnings[0] if n.warnings else "").replace("frontmatter unreadable: ", "").splitlines()[:1]
     return (f"`{n.slug}` has unreadable frontmatter ({first[0] if first else 'invalid YAML'}); "
             "the owner must fix the page's frontmatter by hand, then retry")
+
+
+def _section_spans(body: str) -> list[tuple[str, int, int]]:
+    """(section name, first line, last line) per section; names numbered exactly like find_section()."""
+    lines = body.splitlines()
+    heads = _headings(lines)
+    raw: list[tuple[str, int, int]] = []
+    if heads:
+        if "\n".join(lines[:heads[0][0]]).strip():
+            raw.append(("(top)", 0, heads[0][0]))
+        stack: list[tuple[int, str]] = []
+        for k, (i, level, text) in enumerate(heads):
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            end = next((j for j, lv, _ in heads[k + 1:] if lv <= level), len(lines))
+            raw.append((" > ".join([t for _, t in stack] + [text]), i, end))
+            stack.append((level, text))
+    elif "\n".join(lines).strip():
+        raw.append(("(top)", 0, len(lines)))
+    counts: dict[str, int] = {}
+    for name, _, _ in raw:
+        counts[name.casefold()] = counts.get(name.casefold(), 0) + 1
+    seen: dict[str, int] = {}
+    out = []
+    for name, a, b in raw:
+        key = name.casefold()
+        if counts[key] > 1:
+            seen[key] = seen.get(key, 0) + 1
+            name = f"{name} #{seen[key]}"
+        out.append((name, a, b))
+    return out
+
+
+def _section_names(spans: list[tuple[str, int, int]], body: str, offsets: list[int]) -> list[str]:
+    """Section names of the given body offsets, in order of first occurrence, no repeats."""
+    out: list[str] = []
+    for off in offsets:
+        line = body.count("\n", 0, off)
+        name = next((s[0] for s in spans if s[1] <= line < s[2]), "(top)")
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _passage_context(text: str, start: int, end: int) -> str:
+    """text[start:end] with one line before and after, at most 400 characters."""
+    lines = text.split("\n")
+    starts, pos = [], 0
+    for ln in lines:
+        starts.append(pos)
+        pos += len(ln) + 1
+    li = max(i for i, s in enumerate(starts) if s <= start)
+    hi = li if end <= start else max(i for i, s in enumerate(starts) if s < end)
+    return "\n".join(lines[max(0, li - 1):min(len(lines), hi + 2)])[:400]
 
 
 def extract_text(filename: str, data: bytes) -> str:
@@ -132,10 +187,10 @@ class Wiki:
         cached = self._date_cache.get(note.slug)
         if cached is None or cached[0] != note.body:
             dates, offset = None, 0
-            path = self.vault.path_for(note.type, note.slug)
             try:
+                path = self.vault.path_for(note.type, note.slug)
                 file_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
+            except (OSError, VaultError):   # a file name that is not a valid slug: fall back to `updated`
                 file_lines = []
             if file_lines:
                 body_lines = note.body.splitlines()
@@ -504,6 +559,54 @@ class Wiki:
             return paths, n.slug + (f" §{section}" if section else ""), {"updated": True, "slug": n.slug, "warnings": self.vault.notes[n.slug].warnings}
 
         return self._write(client, "update", work)
+
+    def edit_text(self, slug: str, client: str, old: str, new: str, section: str | None = None) -> dict[str, Any]:
+        if not old:
+            raise VaultError("`old` is empty; pass the exact passage to replace (it may span lines)")
+        if old == new:
+            raise VaultError("`old` equals `new`; nothing to change")
+
+        def work() -> tuple[list[Path], str, dict[str, Any]]:
+            n = self.vault.get(slug)
+            if not n:
+                hint = self.vault.suggest(slug)
+                raise VaultError(f"no page `{slug}`" + (f"; did you mean {', '.join(hint)}?" if hint else ""))
+            if n.broken:
+                raise VaultError(_broken_msg(n))
+            if n.type == "source":
+                raise VaultError("sources are verbatim and are not edited; file what they contain into other pages")
+            body = n.body
+            occ = [m.start() for m in re.finditer(re.escape(old), body)]
+            spans = _section_spans(body)
+            name = None
+            sel = occ
+            if section:
+                r = find_section(body, section)
+                if not r.get("section_found"):
+                    choices = r.get("choices") or r.get("sections") or []
+                    raise VaultError(f"section `{section}` is unclear or unknown; sections are: {', '.join(choices)}")
+                name = r["section"]
+                span = next(s for s in spans if s[0] == name)
+                sel = [off for off in occ if span[1] <= body.count("\n", 0, off) < span[2]]
+            if not occ:
+                raise VaultError(f"passage not found on `{slug}`" + (f" in section `{name}`" if section else ""))
+            if section and not sel:
+                raise VaultError(f"passage not found in section `{name}` of `{slug}` (it occurs {len(occ)} time(s) elsewhere)")
+            if len(sel) > 1:
+                names = _section_names(spans, body, sel)
+                raise VaultError(f"passage occurs {len(sel)} times, in sections: {', '.join(names)}; "
+                                 "pass a longer passage or `section=` to pick one")
+            off = sel[0]
+            text = body[:off] + new + body[off + len(old):]
+            meta = {**n.meta, "updated": self._today()}
+            paths = [self.vault.write(Note(n.slug, n.type, meta, text))]
+            where = name or next((s[0] for s in spans if s[1] <= body.count("\n", 0, off) < s[2]), "(top)")
+            return paths, f"{n.slug} §{where}", {
+                "updated": True, "slug": n.slug, "section": where,
+                "warnings": self.vault.notes[n.slug].warnings,
+                "text": _passage_context(text, off, off + len(new))}
+
+        return self._write(client, "edit_text", work)
 
     def add_type(self, name: str, description: str, client: str, fields: dict[str, str] | None = None,
                  sections: list[str] | None = None, required: list[str] | None = None, folder: str | None = None) -> dict[str, Any]:
